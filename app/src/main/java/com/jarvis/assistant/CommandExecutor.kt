@@ -18,132 +18,216 @@ class CommandExecutor(private val context: Context) {
 
         val lowerText = text.lowercase(Locale.getDefault())
 
-        return when {
-            // قفل کردن صفحه گوشی
-            text.contains("قفل") || text.contains("لاک") || text.contains("صفحه را ببند") || text.contains("صفحه خاموش") -> {
-                val accService = JarvisAccessibilityService.instance
-                if (accService != null) {
-                    accService.lockScreenNow()
-                    "صفحه گوشی قفل شد."
-                } else {
-                    openAccessibilitySettings()
-                    "لطفاً ابتدا مجوز دسترسی‌پذیری را فعال کنید تا بتوانم صفحه را قفل کنم."
-                }
-            }
-
-            // باز کردن تنظیمات
-            text.contains("تنظیمات") -> {
-                openSettings()
-                "تنظیمات باز شد."
-            }
-
-            // زنگ زدن به مخاطب
-            text.contains("زنگ بزن") || text.contains("تماس بگیر") -> {
-                val contactName = extractContactName(text)
-                if (contactName.isNotEmpty()) {
-                    val phone = findPhoneByName(contactName)
-                    if (phone != null) {
-                        callNumber(phone)
-                        "در حال تماس با $contactName..."
-                    } else {
-                        "مخاطبی با نام $contactName پیدا نکردم."
-                    }
-                } else {
-                    "اسم مخاطب را متوجه نشدم."
-                }
-            }
-
-            // باز کردن هر برنامه به هر شکلی که گفته شود
-            else -> {
-                val matchedApp = findMatchingAppFromAnyPhrase(lowerText)
-                if (matchedApp != null) {
-                    launchApp(matchedApp.first, matchedApp.second)
-                } else {
-                    "دستور «$text» دریافت شد."
-                }
+        // 1. قفل کردن صفحه گوشی
+        if (
+            lowerText.contains("قفل") ||
+            lowerText.contains("اسکرین قفل") ||
+            lowerText.contains("صفحه رو ببند") ||
+            lowerText.contains("صفحه را ببند") ||
+            lowerText.contains("lock screen") ||
+            lowerText.contains("lock phone")
+        ) {
+            val service = JarvisAccessibilityService.instance
+            return if (service != null && service.lockScreenNow()) {
+                "صفحه گوشی قفل شد قربان."
+            } else {
+                "سرویس دسترس‌پذیری فعال نیست. لطفاً آن را از تنظیمات روشن کنید."
             }
         }
+
+        // 2. تماس گرفتن با مخاطب
+        if (
+            lowerText.startsWith("تماس با ") ||
+            lowerText.startsWith("زنگ بزن به ") ||
+            lowerText.startsWith("زنگ بزن ") ||
+            lowerText.startsWith("تماس بگیر با ") ||
+            lowerText.startsWith("call ")
+        ) {
+            val targetName = extractContactName(text)
+            if (targetName.isBlank()) {
+                return "نام مخاطب را متوجه نشدم قربان."
+            }
+            return callContactByName(targetName)
+        }
+
+        // 3. باز کردن هر برنامه نصب‌شده با عبارت انعطاف‌پذیر
+        val matchedApp = findMatchingAppFromAnyPhrase(text)
+        if (matchedApp != null) {
+            return launchApp(matchedApp.first, matchedApp.second)
+        }
+
+        return "متوجه دستور «$text» نشدم قربان. می‌توانی نام برنامه را بگویی یا بگویی «قفل کن» یا «زنگ بزن به علی»."
     }
 
-    private fun findMatchingAppFromAnyPhrase(phrase: String): Pair<String, String>? {
-        val installedApps = getAllInstalledApps()
-        if (installedApps.isEmpty()) return null
-
-        // اول اگر خود عبارت دقیقاً با نام یا بخشی از نام برنامه‌ای هم‌خوانی داشت
-        val directCandidate = cleanOpenPhrase(phrase)
-        if (directCandidate.isNotEmpty()) {
-            findBestAppMatch(directCandidate, installedApps)?.let { return it }
-        }
-
-        // اگر کلمات اضافی جداگانه در جمله بود، تک‌تک کلمات معنادار را هم بررسی می‌کنیم
-        val tokens = phrase
-            .replace("‌", " ")
-            .split(" ")
-            .map { cleanOpenPhrase(it) }
-            .filter { it.length >= 2 && it !in stopWords }
-
-        for (token in tokens.reversed()) {
-            findBestAppMatch(token, installedApps)?.let { return it }
-        }
-
-        return null
-    }
-
-    private fun cleanOpenPhrase(input: String): String {
-        var result = input
-            .replace("‌", " ")
-            .replace("لطفاً", "")
-            .replace("لطفا", "")
-            .replace("کامپیوتر", "")
-            .replace("برنامه", "")
-            .replace("اپلیکیشن", "")
-            .replace("اپ", "")
-            .replace("را باز کن", "")
-            .replace("رو باز کن", "")
-            .replace("م رو باز کن", "")
-            .replace("مو باز کن", "")
-            .replace("را باز", "")
-            .replace("رو باز", "")
-            .replace("م رو باز", "")
-            .replace("مو باز", "")
-            .replace("باز کن", "")
-            .replace("باز شو", "")
-            .replace("بیار بالا", "")
-            .replace("open", "")
-            .trim()
-
-        // حذف پسوندهای ملکی و مفعولی چسبیده به آخر اسم برنامه مثل «واتساپمو»، «واتساپم»، «واتساپو»
-        val suffixes = listOf("م رو", "مو", "م", "رو", "را", "و")
-        for (suffix in suffixes) {
-            if (result.endsWith(suffix) && result.length > suffix.length + 1) {
-                result = result.removeSuffix(suffix).trim()
+    private fun extractContactName(text: String): String {
+        val prefixes = listOf(
+            "تماس بگیر با ",
+            "تماس با ",
+            "زنگ بزن به ",
+            "زنگ بزن ",
+            "call "
+        )
+        var cleaned = text.trim()
+        for (prefix in prefixes) {
+            if (cleaned.lowercase(Locale.getDefault()).startsWith(prefix)) {
+                cleaned = cleaned.substring(prefix.length).trim()
                 break
             }
         }
-
-        return result
+        return cleaned
     }
 
-    private fun findBestAppMatch(query: String, installedApps: List<Pair<String, String>>): Pair<String, String>? {
-        val q = query.lowercase(Locale.getDefault()).trim()
-        if (q.isEmpty()) return null
+    private fun callContactByName(name: String): String {
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(name)
+            )
+            val projection = arrayOf(
+                ContactsContract.PhoneLookup.DISPLAY_NAME,
+                ContactsContract.PhoneLookup.NUMBER
+            )
 
-        // 1. تطابق کامل
-        for ((label, pkg) in installedApps) {
-            if (label.lowercase(Locale.getDefault()) == q) {
-                return Pair(label, pkg)
+            var foundName: String? = null
+            var foundNumber: String? = null
+
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
+                    if (nameIdx >= 0) foundName = cursor.getString(nameIdx)
+                    if (numIdx >= 0) foundNumber = cursor.getString(numIdx)
+                }
+            }
+
+            if (!foundNumber.isNullOrBlank()) {
+                val dialIntent = Intent(Intent.ACTION_DIAL).apply {
+                    data = Uri.parse("tel:$foundNumber")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(dialIntent)
+                "در حال شماره‌گیری ${foundName ?: name} قربان."
+            } else {
+                "مخاطبی با نام «$name» پیدا نکردم قربان."
+            }
+        } catch (_: SecurityException) {
+            "اجازه دسترسی به مخاطبین داده نشده است."
+        } catch (e: Exception) {
+            "خطا در برقراری تماس: ${e.message}"
+        }
+    }
+
+    private fun findMatchingAppFromAnyPhrase(input: String): Pair<String, String>? {
+        val apps = getAllInstalledApps()
+        if (apps.isEmpty()) return null
+
+        val normalizedInput = normalizePersianText(input)
+        val candidatePhrases = buildCandidatePhrases(normalizedInput)
+
+        // اول تطابق دقیق یا مستقیم نام برنامه در عبارت‌های استخراج‌شده
+        for (phrase in candidatePhrases) {
+            if (phrase.length < 2) continue
+            for ((appLabel, pkgName) in apps) {
+                val normalizedLabel = normalizePersianText(appLabel)
+                val normalizedPkgLastPart = normalizePersianText(pkgName.substringAfterLast('.'))
+                if (
+                    normalizedLabel == phrase ||
+                    normalizedPkgLastPart == phrase
+                ) {
+                    return Pair(appLabel, pkgName)
+                }
             }
         }
 
-        // 2. شامل شدن نام برنامه یا پرس‌وجو در هم
-        for ((label, pkg) in installedApps) {
-            val lowerLabel = label.lowercase(Locale.getDefault())
-            if (lowerLabel.contains(q) || q.contains(lowerLabel)) {
-                return Pair(label, pkg)
+        // سپس تطابق جزئی (مثلاً «واتساپو» یا «تلگرام» درون جمله)
+        for (phrase in candidatePhrases) {
+            if (phrase.length < 2) continue
+            for ((appLabel, pkgName) in apps) {
+                val normalizedLabel = normalizePersianText(appLabel)
+                val normalizedPkgLastPart = normalizePersianText(pkgName.substringAfterLast('.'))
+                if (
+                    normalizedLabel.contains(phrase) ||
+                    phrase.contains(normalizedLabel) ||
+                    normalizedPkgLastPart.contains(phrase)
+                ) {
+                    return Pair(appLabel, pkgName)
+                }
             }
         }
 
         return null
+    }
+
+    private fun buildCandidatePhrases(normalizedInput: String): List<String> {
+        val result = mutableListOf<String>()
+        result.add(normalizedInput)
+
+        val actionWords = listOf(
+            "باز کن",
+            "بازکن",
+            "اجرا کن",
+            "اجراکن",
+            "بیار بالا",
+            "بیار",
+            "روشن کن",
+            "روشنکن",
+            "لطفا",
+            "لطفاً",
+            "برنامه",
+            "اپ",
+            "اپلیکیشن",
+            "open",
+            "launch",
+            "start"
+        )
+
+        var stripped = normalizedInput
+        for (word in actionWords) {
+            stripped = stripped.replace(word, " ")
+        }
+        stripped = stripped.replace(Regex("\\s+"), " ").trim()
+        if (stripped.isNotEmpty()) {
+            result.add(stripped)
+        }
+
+        val tokens = stripped.split(" ").filter { it.isNotBlank() }
+        for (token in tokens) {
+            result.add(token)
+            // حذف پسوندهای رایج فارسی مثل «رو»، «را»، «و» در انتهای کلمه
+            val withoutSuffix = token
+                .removeSuffix("رو")
+                .removeSuffix("را")
+                .removeSuffix("و")
+                .trim()
+            if (withoutSuffix.isNotEmpty() && withoutSuffix != token) {
+                result.add(withoutSuffix)
+            }
+        }
+
+        return result.distinct()
+    }
+
+    private fun normalizePersianText(text: String): String {
+        return text
+            .lowercase(Locale.getDefault())
+            .replace('ي', 'ی')
+            .replace('ك', 'ک')
+            .replace('‌', ' ') // نیم‌فاصله
+            .replace(Regex("[.,!?؟،؛:()\\[\\]{}\"']"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun launchApp(appLabel: String, packageName: String): String {
+        return try {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+                ?: return "امکان باز کردن برنامه «$appLabel» وجود ندارد."
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            "برنامه $appLabel باز شد قربان."
+        } catch (e: Exception) {
+            "خطا در باز کردن $appLabel: ${e.message}"
+        }
     }
 
     private fun getAllInstalledApps(): List<Pair<String, String>> {
@@ -162,74 +246,19 @@ class CommandExecutor(private val context: Context) {
         }
 
         return resolveInfos.mapNotNull { info ->
-            val label = info.loadLabel(context)?.toString()?.trim() ?: return@mapNotNull null
+            val label = info.loadLabel(context.packageManager)?.toString()?.trim() ?: return@mapNotNull null
             val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
             Pair(label, pkg)
         }.distinctBy { it.second }
     }
 
-    private fun launchApp(appName: String, packageName: String): String {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-        return if (launchIntent != null) {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(launchIntent)
-            "$appName باز شد."
-        } else {
-            "امکان باز کردن $appName وجود ندارد."
-        }
-    }
-
-    private fun extractContactName(text: String): String {
-        return text
-            .replace("به", " ")
-            .replace("زنگ بزن", "")
-            .replace("تماس بگیر", "")
-            .replace("لطفاً", "")
-            .replace("کامپیوتر", "")
-            .trim()
-    }
-
-    private fun findPhoneByName(name: String): String? {
-        val cursor = context.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-            arrayOf("%$name%"),
-            null
-        )
-        cursor?.use {
-            if (it.moveToFirst()) {
-                return it.getString(0)
+    companion object {
+        fun canDrawOverlays(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(context)
+            } else {
+                true
             }
         }
-        return null
-    }
-
-    private fun callNumber(phone: String) {
-        val intent = Intent(Intent.ACTION_CALL).apply {
-            data = Uri.parse("tel:$phone")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
-
-    private fun openSettings() {
-        val intent = Intent(Settings.ACTION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
-
-    private fun openAccessibilitySettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
-
-    companion object {
-        private val stopWords = setOf(
-            "باز", "کن", "شو", "را", "رو", "م", "مو", "برنامه", "اپ", "لطفاً", "لطفا", "کامپیوتر", "بیار", "بالا"
-        )
     }
 }
