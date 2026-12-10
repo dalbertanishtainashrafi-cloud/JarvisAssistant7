@@ -53,16 +53,11 @@ class CommandExecutor(private val context: Context) {
                 }
             }
 
-            // باز کردن هر برنامه نصب‌شده روی گوشی
-            text.contains("باز کن") || text.contains("باز شو") || text.contains("بیار بالا") || text.contains("open") -> {
-                openInstalledAppByVoice(lowerText)
-            }
-
+            // باز کردن هر برنامه به هر شکلی که گفته شود
             else -> {
-                // اگر کلمه «باز کن» نبود ولی اسم یک برنامه نصب‌شده را گفتی، باز هم تلاش می‌کند بازش کند
-                val directApp = findMatchingInstalledApp(lowerText)
-                if (directApp != null) {
-                    launchApp(directApp.first, directApp.second)
+                val matchedApp = findMatchingAppFromAnyPhrase(lowerText)
+                if (matchedApp != null) {
+                    launchApp(matchedApp.first, matchedApp.second)
                 } else {
                     "دستور «$text» دریافت شد."
                 }
@@ -70,34 +65,88 @@ class CommandExecutor(private val context: Context) {
         }
     }
 
-    private fun openInstalledAppByVoice(commandText: String): String {
-        val cleanedQuery = commandText
+    private fun findMatchingAppFromAnyPhrase(phrase: String): Pair<String, String>? {
+        val installedApps = getAllInstalledApps()
+        if (installedApps.isEmpty()) return null
+
+        // اول اگر خود عبارت دقیقاً با نام یا بخشی از نام برنامه‌ای هم‌خوانی داشت
+        val directCandidate = cleanOpenPhrase(phrase)
+        if (directCandidate.isNotEmpty()) {
+            findBestAppMatch(directCandidate, installedApps)?.let { return it }
+        }
+
+        // اگر کلمات اضافی جداگانه در جمله بود، تک‌تک کلمات معنادار را هم بررسی می‌کنیم
+        val tokens = phrase
+            .replace("‌", " ")
+            .split(" ")
+            .map { cleanOpenPhrase(it) }
+            .filter { it.length >= 2 && it !in stopWords }
+
+        for (token in tokens.reversed()) {
+            findBestAppMatch(token, installedApps)?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun cleanOpenPhrase(input: String): String {
+        var result = input
+            .replace("‌", " ")
             .replace("لطفاً", "")
             .replace("لطفا", "")
             .replace("کامپیوتر", "")
             .replace("برنامه", "")
+            .replace("اپلیکیشن", "")
             .replace("اپ", "")
             .replace("را باز کن", "")
             .replace("رو باز کن", "")
+            .replace("م رو باز کن", "")
+            .replace("مو باز کن", "")
+            .replace("را باز", "")
+            .replace("رو باز", "")
+            .replace("م رو باز", "")
+            .replace("مو باز", "")
             .replace("باز کن", "")
             .replace("باز شو", "")
             .replace("بیار بالا", "")
             .replace("open", "")
             .trim()
 
-        if (cleanedQuery.isEmpty()) {
-            return "اسم برنامه‌ای که می‌خواهید باز شود را بفرمایید."
+        // حذف پسوندهای ملکی و مفعولی چسبیده به آخر اسم برنامه مثل «واتساپمو»، «واتساپم»، «واتساپو»
+        val suffixes = listOf("م رو", "مو", "م", "رو", "را", "و")
+        for (suffix in suffixes) {
+            if (result.endsWith(suffix) && result.length > suffix.length + 1) {
+                result = result.removeSuffix(suffix).trim()
+                break
+            }
         }
 
-        val matchedApp = findMatchingInstalledApp(cleanedQuery)
-        return if (matchedApp != null) {
-            launchApp(matchedApp.first, matchedApp.second)
-        } else {
-            "برنامه‌ای با نام «$cleanedQuery» روی گوشی پیدا نکردم."
-        }
+        return result
     }
 
-    private fun findMatchingInstalledApp(query: String): Pair<String, String>? {
+    private fun findBestAppMatch(query: String, installedApps: List<Pair<String, String>>): Pair<String, String>? {
+        val q = query.lowercase(Locale.getDefault()).trim()
+        if (q.isEmpty()) return null
+
+        // 1. تطابق کامل
+        for ((label, pkg) in installedApps) {
+            if (label.lowercase(Locale.getDefault()) == q) {
+                return Pair(label, pkg)
+            }
+        }
+
+        // 2. شامل شدن نام برنامه یا پرس‌وجو در هم
+        for ((label, pkg) in installedApps) {
+            val lowerLabel = label.lowercase(Locale.getDefault())
+            if (lowerLabel.contains(q) || q.contains(lowerLabel)) {
+                return Pair(label, pkg)
+            }
+        }
+
+        return null
+    }
+
+    private fun getAllInstalledApps(): List<Pair<String, String>> {
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
@@ -112,21 +161,11 @@ class CommandExecutor(private val context: Context) {
             context.packageManager.queryIntentActivities(mainIntent, 0)
         }
 
-        val installedApps = resolveInfos.mapNotNull { info ->
+        return resolveInfos.mapNotNull { info ->
             val label = info.loadLabel(context)?.toString()?.trim() ?: return@mapNotNull null
             val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
             Pair(label, pkg)
         }.distinctBy { it.second }
-
-        // اول تطابق دقیق یا بسیار نزدیک
-        for ((label, pkg) in installedApps) {
-            val lowerLabel = label.lowercase(Locale.getDefault())
-            if (lowerLabel == query || lowerLabel.contains(query) || query.contains(lowerLabel)) {
-                return Pair(label, pkg)
-            }
-        }
-
-        return null
     }
 
     private fun launchApp(appName: String, packageName: String): String {
@@ -186,5 +225,11 @@ class CommandExecutor(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    companion object {
+        private val stopWords = setOf(
+            "باز", "کن", "شو", "را", "رو", "م", "مو", "برنامه", "اپ", "لطفاً", "لطفا", "کامپیوتر", "بیار", "بالا"
+        )
     }
 }
