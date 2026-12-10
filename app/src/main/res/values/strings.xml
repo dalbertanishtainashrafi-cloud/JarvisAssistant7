@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">کامپیوتر</string>
+    <string name="accessibility_service_description">این سرویس به دستیار «کامپیوتر» اجازه می‌دهد صفحه را قفل کند، تنظیمات را باز کند و در پیام‌رسان‌ها پیام بفرستد.</string>
+    <string name="chat_hint">اینجا بنویس یا دکمه ویس را بزن...</string>
+    <string name="listening_text">بله قربان، گوش می‌دهم...</string>
+    <string name="toggle_service">فعال‌سازی گوش دادن مداوم («کامپیوتر»)</string>
+    <string name="grant_overlay">مجوز نمایش روی صفحه (حالت سیری)</string>
+    <string name="grant_accessibility">مجوز دسترسی‌پذیری (کنترل گوشی و پیام‌رسان‌ها)</string>
+</resources>
